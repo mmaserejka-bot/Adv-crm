@@ -1,58 +1,74 @@
-name: Build Advokat CRM APK
+name: Build Advokat CRM Windows Installer
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - '**.zip'
+      - 'project/**'
+      - 'package.json'
+      - 'electron/**'
+      - 'renderer/**'
       - '.github/workflows/build.yml'
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Find CRM ZIP
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: ''
+
+      - name: Find Electron project
+        shell: pwsh
         run: |
-          ZIP=$(find . -maxdepth 2 -type f -name "*.zip" | head -n 1)
+          $pkg = Get-ChildItem -Path . -Filter package.json -Recurse |
+            Where-Object { $_.FullName -notmatch 'node_modules' } |
+            Select-Object -First 1
 
-          if [ -z "$ZIP" ]; then
-            echo "CRM ZIP not found"
-            exit 1
-          fi
+          if (!$pkg) {
+            throw "package.json not found"
+          }
 
-          echo "Using: $ZIP"
-          mkdir project
-          unzip -q "$ZIP" -d project
+          $dir = $pkg.Directory.FullName
+          "APP_DIR=$dir" >> $env:GITHUB_ENV
 
-      - name: Find Gradle project
+          Write-Host "Electron project: $dir"
+
+      - name: Install dependencies
+        shell: pwsh
         run: |
-          ROOT=$(find project -name "settings.gradle.kts" -o -name "settings.gradle" | head -n 1)
+          Set-Location $env:APP_DIR
 
-          if [ -z "$ROOT" ]; then
-            echo "Gradle project not found"
-            find project -maxdepth 3 -type f | head -100
-            exit 1
-          fi
+          if (Test-Path package-lock.json) {
+            npm ci
+          } else {
+            npm install
+          }
 
-          DIR=$(dirname "$ROOT")
-          echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
-          echo "Project: $DIR"
-
-      - name: Make gradlew executable
+      - name: Build Windows installer
+        shell: pwsh
         run: |
-          chmod +x "$PROJECT_DIR/gradlew"
+          Set-Location $env:APP_DIR
 
-      - name: Build APK
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: ./gradlew --no-daemon assembleDebug
+          $pkg = Get-Content package.json | ConvertFrom-Json
 
-      - name: Upload APK
+          if ($pkg.scripts.'dist:win') {
+            npm run dist:win
+          } else {
+            npx electron-builder --win nsis portable
+          }
+
+      - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:
-          name: advokat-crm-debug-apk
+          name: Advokat-CRM-Premium-Windows
           path: |
-            ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+            ${{ env.APP_DIR }}/dist/*.exe
+            ${{ env.APP_DIR }}/dist/*.yml
+          if-no-files-found: error
