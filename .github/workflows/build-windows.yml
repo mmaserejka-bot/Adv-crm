@@ -95,7 +95,7 @@ jobs:
 
           Set-Location "$env:CRM_PROJECT"
 
-          npm run dist -- --win nsis x64
+          npm run dist
 
       - name: Locate installer
         shell: pwsh
