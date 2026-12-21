@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - 'AdvokatCRM-Premium-v5.9.0-Daily-Weekly-Email-Digest.zip'
+      - 'AdvokatCRM-Premium-v5.9.1-Email-Digest-Fix.zip'
       - '.github/workflows/build-windows.yml'
 
 permissions:
@@ -23,7 +23,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $zip = Join-Path $env:GITHUB_WORKSPACE 'AdvokatCRM-Premium-v5.9.0-Daily-Weekly-Email-Digest.zip'
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'AdvokatCRM-Premium-v5.9.1-Email-Digest-Fix.zip'
           if (-not (Test-Path $zip)) {
             $candidate = Get-ChildItem $env:GITHUB_WORKSPACE -Filter '*.zip' -File | Select-Object -First 1
             if ($null -eq $candidate) { throw 'Не найден ZIP CRM. Загрузите архив v5.9.0 в корень репозитория.' }
@@ -56,7 +56,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $pkg = Get-Content '.\package.json' -Raw | ConvertFrom-Json
-          if ($pkg.version -ne '5.9.0') { throw "Ожидалась версия 5.9.0, обнаружена $($pkg.version)" }
+          if ($pkg.version -ne '5.9.1') { throw "Ожидалась версия 5.9.1, обнаружена $($pkg.version)" }
           foreach ($file in @('.\electron\main.cjs','.\electron\preload.cjs','.\renderer\app.js')) {
             node --check $file
             if ($LASTEXITCODE -ne 0) { throw "JavaScript syntax check failed: $file" }
