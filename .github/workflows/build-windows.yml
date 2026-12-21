@@ -1,17 +1,18 @@
-name: Advokat CRM v5.9.1 - Windows Build
+name: Advokat CRM Premium - Windows x64 Build
 
 on:
   workflow_dispatch:
   push:
-    paths:
-      - "*.zip"
-      - ".github/workflows/build-windows.yml"
+    branches:
+      - main
+      - master
 
 permissions:
   contents: read
 
 jobs:
   build:
+    name: Build Windows x64
     runs-on: windows-latest
 
     steps:
@@ -23,21 +24,21 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
 
-          $archives = Get-ChildItem -Path $env:GITHUB_WORKSPACE -Filter "*.zip" -File
+          $workspace = $env:GITHUB_WORKSPACE
 
-          $zip = $archives |
+          $zip = Get-ChildItem -Path $workspace -Filter "*.zip" -File |
             Where-Object { $_.Name -like "AdvokatCRM-Premium-*.zip" } |
             Select-Object -First 1
 
           if ($null -eq $zip) {
-            throw "CRM ZIP archive not found."
+            throw "CRM ZIP archive not found in repository root."
           }
 
-          $extractPath = Join-Path $env:RUNNER_TEMP "crm-source"
+          $extractPath = Join-Path $workspace "crm-source"
 
           New-Item -ItemType Directory -Force -Path $extractPath | Out-Null
 
-          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $extractPath -Force
+          Expand-Archive -Path $zip.FullName -DestinationPath $extractPath -Force
 
           $package = Get-ChildItem -Path $extractPath -Filter "package.json" -File -Recurse |
             Select-Object -First 1
@@ -48,83 +49,121 @@ jobs:
 
           $project = $package.Directory.FullName
 
-          $mainFile = Join-Path $project "electron/main.cjs"
-          $htmlFile = Join-Path $project "renderer/index.html"
-
-          if (-not (Test-Path $mainFile)) {
+          if (-not (Test-Path (Join-Path $project "electron/main.cjs"))) {
             throw "electron/main.cjs not found."
           }
 
-          if (-not (Test-Path $htmlFile)) {
+          if (-not (Test-Path (Join-Path $project "renderer/index.html"))) {
             throw "renderer/index.html not found."
           }
 
-          "CRM_PROJECT=$project" >> $env:GITHUB_ENV
+          "CRM_PROJECT=$project" | Out-File -FilePath $env:GITHUB_ENV -Append
 
           Write-Host "CRM project found: $project"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: 20
+          cache: npm
+          cache-dependency-path: crm-source/**/package-lock.json
 
       - name: Install dependencies
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
-          Set-Location "$env:CRM_PROJECT"
+          Set-Location $env:CRM_PROJECT
 
-          npm install --no-audit --no-fund
+          if (Test-Path "package-lock.json") {
+            npm ci
+          }
+          else {
+            npm install
+          }
 
-      - name: Check JavaScript
+      - name: Validate project
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
-          Set-Location "$env:CRM_PROJECT"
+          Set-Location $env:CRM_PROJECT
 
-          node --check renderer/app.js
           node --check electron/main.cjs
-          node --check electron/preload.cjs
 
-      - name: Build Windows installer
+          if (Test-Path "electron/preload.cjs") {
+            node --check electron/preload.cjs
+          }
+
+          if (Test-Path "renderer/app.js") {
+            node --check renderer/app.js
+          }
+
+          $package = Get-Content "package.json" -Raw | ConvertFrom-Json
+
+          if ($package.version -ne "5.9.2") {
+            throw "Expected CRM version 5.9.2, found $($package.version)"
+          }
+
+      - name: Build Windows x64
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
-          Set-Location "$env:CRM_PROJECT"
+          Set-Location $env:CRM_PROJECT
 
           npm run dist
 
-      - name: Locate installer
+          if ($LASTEXITCODE -ne 0) {
+            throw "Electron Builder failed."
+          }
+
+      - name: Verify EXE files
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
-          $dist = Join-Path "$env:CRM_PROJECT" "dist"
+          $dist = Join-Path $env:CRM_PROJECT "dist"
 
           if (-not (Test-Path $dist)) {
-            throw "dist folder not found."
+            throw "Dist directory not found."
           }
 
-          $files = Get-ChildItem -Path $dist -Filter "*.exe" -File |
-            Where-Object { $_.Name -notlike "*Portable*" }
+          $setup = Get-ChildItem -Path $dist -Filter "*Setup.exe" -File -Recurse |
+            Select-Object -First 1
 
-          if (-not $files) {
-            throw "Windows installer not found."
+          if ($null -eq $setup) {
+            $setup = Get-ChildItem -Path $dist -Filter "*.exe" -File |
+              Where-Object { $_.Name -notlike "*Portable*" } |
+              Select-Object -First 1
           }
 
-          Write-Host "Installer found:"
-          $files | ForEach-Object {
-            Write-Host $_.FullName
+          $portable = Get-ChildItem -Path $dist -Filter "*Portable.exe" -File -Recurse |
+            Select-Object -First 1
+
+          if ($null -eq $setup) {
+            throw "Windows Setup EXE not found."
           }
 
-      - name: Upload Windows installer
+          if ($null -eq $portable) {
+            throw "Portable EXE not found."
+          }
+
+          Write-Host "Setup: $($setup.FullName)"
+          Write-Host "Portable: $($portable.FullName)"
+
+          $output = Join-Path $env:GITHUB_WORKSPACE "release"
+
+          New-Item -ItemType Directory -Force -Path $output | Out-Null
+
+          Copy-Item $setup.FullName $output
+          Copy-Item $portable.FullName $output
+
+      - name: Upload Windows installers
         uses: actions/upload-artifact@v4
         with:
-          name: Advokat-CRM-v5.9.1-Windows-x64-Setup
-          path: |
-            ${{ env.CRM_PROJECT }}/dist/*.exe
+          name: Advokat-CRM-v5.9.2-Windows-x64
+          path: release/*.exe
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
+
