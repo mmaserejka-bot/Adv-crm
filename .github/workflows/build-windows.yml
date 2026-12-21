@@ -23,15 +23,18 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
 
-          $zip = Get-ChildItem -Path $env:GITHUB_WORKSPACE -Filter "*.zip" -File |
-            Where-Object { $_.Name -notlike "*GitHub*Kit*" } |
+          $archives = Get-ChildItem -Path $env:GITHUB_WORKSPACE -Filter "*.zip" -File
+
+          $zip = $archives |
+            Where-Object { $_.Name -like "AdvokatCRM-Premium-*.zip" } |
             Select-Object -First 1
 
-          if (-not $zip) {
-            throw "CRM ZIP archive not found in repository root."
+          if ($null -eq $zip) {
+            throw "CRM ZIP archive not found."
           }
 
           $extractPath = Join-Path $env:RUNNER_TEMP "crm-source"
+
           New-Item -ItemType Directory -Force -Path $extractPath | Out-Null
 
           Expand-Archive -LiteralPath $zip.FullName -DestinationPath $extractPath -Force
@@ -39,6 +42,89 @@ jobs:
           $package = Get-ChildItem -Path $extractPath -Filter "package.json" -File -Recurse |
             Select-Object -First 1
 
-          if (-not $package) {
+          if ($null -eq $package) {
             throw "package.json not found inside CRM ZIP."
-         
+          }
+
+          $project = $package.Directory.FullName
+
+          $mainFile = Join-Path $project "electron/main.cjs"
+          $htmlFile = Join-Path $project "renderer/index.html"
+
+          if (-not (Test-Path $mainFile)) {
+            throw "electron/main.cjs not found."
+          }
+
+          if (-not (Test-Path $htmlFile)) {
+            throw "renderer/index.html not found."
+          }
+
+          "CRM_PROJECT=$project" >> $env:GITHUB_ENV
+
+          Write-Host "CRM project found: $project"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          Set-Location "$env:CRM_PROJECT"
+
+          npm install --no-audit --no-fund
+
+      - name: Check JavaScript
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          Set-Location "$env:CRM_PROJECT"
+
+          node --check renderer/app.js
+          node --check electron/main.cjs
+          node --check electron/preload.cjs
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          Set-Location "$env:CRM_PROJECT"
+
+          npm run dist -- --win nsis x64
+
+      - name: Locate installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $dist = Join-Path "$env:CRM_PROJECT" "dist"
+
+          if (-not (Test-Path $dist)) {
+            throw "dist folder not found."
+          }
+
+          $files = Get-ChildItem -Path $dist -Filter "*.exe" -File |
+            Where-Object { $_.Name -notlike "*Portable*" }
+
+          if (-not $files) {
+            throw "Windows installer not found."
+          }
+
+          Write-Host "Installer found:"
+          $files | ForEach-Object {
+            Write-Host $_.FullName
+          }
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Advokat-CRM-v5.9.1-Windows-x64-Setup
+          path: |
+            ${{ env.CRM_PROJECT }}/dist/*.exe
+          if-no-files-found: error
+          retention-days: 14
