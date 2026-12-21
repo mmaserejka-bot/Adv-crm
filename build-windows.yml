@@ -1,0 +1,117 @@
+name: Advokat CRM v5.9.0 — build from ZIP (Windows x64)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'AdvokatCRM-Premium-v5.9.0-Daily-Weekly-Email-Digest.zip'
+      - '.github/workflows/build-windows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Find and extract CRM ZIP automatically
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'AdvokatCRM-Premium-v5.9.0-Daily-Weekly-Email-Digest.zip'
+          if (-not (Test-Path $zip)) {
+            $candidate = Get-ChildItem $env:GITHUB_WORKSPACE -Filter '*.zip' -File | Select-Object -First 1
+            if ($null -eq $candidate) { throw 'Не найден ZIP CRM. Загрузите архив v5.9.0 в корень репозитория.' }
+            $zip = $candidate.FullName
+          }
+          $extract = Join-Path $env:RUNNER_TEMP 'AdvokatCRM-Source'
+          if (Test-Path $extract) { Remove-Item $extract -Recurse -Force }
+          New-Item -ItemType Directory -Path $extract | Out-Null
+          Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force
+          $pkgFile = Get-ChildItem $extract -Filter 'package.json' -File -Recurse | Select-Object -First 1
+          if ($null -eq $pkgFile) { throw 'В ZIP не найден package.json. Проверьте, что загружен исходный архив CRM, а не установщик.' }
+          $sourceRoot = $pkgFile.Directory.FullName
+          foreach ($required in @('electron\main.cjs','electron\preload.cjs','renderer\index.html','renderer\app.js')) {
+            if (-not (Test-Path (Join-Path $sourceRoot $required))) { throw "В архиве отсутствует обязательный файл: $required" }
+          }
+          Get-ChildItem $sourceRoot -Force | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination $env:GITHUB_WORKSPACE -Recurse -Force
+          }
+          Write-Host "CRM source extracted from: $zip"
+          Write-Host "Project root: $sourceRoot"
+
+      - name: Setup Node.js x64
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          architecture: x64
+
+      - name: Validate source and version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkg = Get-Content '.\package.json' -Raw | ConvertFrom-Json
+          if ($pkg.version -ne '5.9.0') { throw "Ожидалась версия 5.9.0, обнаружена $($pkg.version)" }
+          foreach ($file in @('.\electron\main.cjs','.\electron\preload.cjs','.\renderer\app.js')) {
+            node --check $file
+            if ($LASTEXITCODE -ne 0) { throw "JavaScript syntax check failed: $file" }
+          }
+          if (-not (Test-Path '.\tools\install-ai-stack.ps1')) { throw 'Не найден tools/install-ai-stack.ps1' }
+          if (-not (Test-Path '.\assets\icons\app-icon.ico')) { throw 'Не найдена иконка приложения' }
+          "APP_VERSION=$($pkg.version)" >> $env:GITHUB_ENV
+          Write-Host "Validated $($pkg.name) v$($pkg.version)"
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:npm_config_arch = 'x64'
+          npm install --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'npm install завершился с ошибкой' }
+
+      - name: Build NSIS installer and portable version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path '.\dist') { Remove-Item '.\dist' -Recurse -Force }
+          $env:npm_config_arch = 'x64'
+          npx electron-builder --win nsis portable --x64 --publish never
+          if ($LASTEXITCODE -ne 0) { throw 'electron-builder завершился с ошибкой' }
+
+      - name: Verify build artifacts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dist = Join-Path $PWD 'dist'
+          $unpacked = Join-Path $dist 'win-unpacked'
+          if (-not (Test-Path (Join-Path $unpacked 'Advokat CRM.exe'))) { throw 'Не найден главный Advokat CRM.exe в win-unpacked' }
+          if (-not (Test-Path (Join-Path $unpacked 'resources\app.asar'))) { throw 'Не найден resources/app.asar' }
+          $setup = @(Get-ChildItem $dist -Filter '*Setup.exe')
+          $portable = @(Get-ChildItem $dist -Filter '*Portable.exe')
+          if ($setup.Count -ne 1) { throw "Ожидался один Setup.exe, найдено: $($setup.Count)" }
+          if ($portable.Count -ne 1) { throw "Ожидался один Portable.exe, найдено: $($portable.Count)" }
+          foreach ($f in @($setup[0],$portable[0])) {
+            if ($f.Length -lt 30MB) { throw "Файл сборки подозрительно мал: $($f.Name) ($($f.Length) bytes)" }
+          }
+          Write-Host "Setup: $($setup[0].Name), $($setup[0].Length) bytes"
+          Write-Host "Portable: $($portable[0].Name), $($portable[0].Length) bytes"
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Advokat-CRM-v${{ env.APP_VERSION }}-Windows-x64-Setup
+          path: dist/*Setup.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload portable build
+        uses: actions/upload-artifact@v4
+        with:
+          name: Advokat-CRM-v${{ env.APP_VERSION }}-Windows-x64-Portable
+          path: dist/*Portable.exe
+          if-no-files-found: error
+          retention-days: 30
